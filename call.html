@@ -549,7 +549,210 @@ class Projector {
         const off=canvas.transferControlToOffscreen()
         worker.onmessage=e=>{
           if(this.worker!==worker)return
-          
+          const data=e.data
+          if(data.failed)this.fallback()
+          else if(data.ready){
+            clearTimeout(this.watchdog)
+            this.type=data.ready;this.total=data.count
+            this.busy=false;this.ready()
+          }else this.finish(data)
+        }
+        worker.onerror=e=>{e.preventDefault();if(this.worker===worker)this.fallback()}
+        worker.postMessage({init:true,canvas:off,source:this.bytes,cpu:false},[off])
+        this.watchdog=setTimeout(()=>{if(!this.type)this.fallback()},4500)
+      }else{
+        if(local){old.replaceWith(canvas);this.host.canvas=canvas}
+        const field=arrange(this.bytes)
+        const brush=renderer(canvas,field.count,local)
+        this.total=field.count
+        this.type='local-'+brush.type
+        this.quality=brush.type==='canvas'?.83:1
+        this.paint=(pose,width,diameter)=>{
+          const t=performance.now()
+          const target=layout(field,diameter,width,this.quality)
+          try{brush.draw(project(field,pose,target),width)}catch{
+            if(brush.type==='webgl2')this.fallback()
+            else this.host.unavailable()
+            return
+          }
+          this.finish({ms:performance.now()-t,points:target.points})
+        }
+        this.busy=false
+        this.ready()
+      }
+    }catch{
+      if(!local)this.fallback()
+      else this.host.unavailable()
+    }
+  }
+  fallback(){
+    clearTimeout(this.watchdog)
+    this.worker?.terminate()
+    this.worker=null
+    this.busy=true
+    this.init(true)
+  }
+  slow=0
+  fast=0
+  frames=0
+  finish({ms,points}){
+    this.busy=false
+    this.points=points
+    this.ms=ms
+    if(++this.frames>8){
+      this.slow=max(0,this.slow+(ms>18?1:-1))
+      this.fast=ms<9?this.fast+1:0
+      if(this.slow>=5){
+        // Small steps avoid an abrupt change in texture as runtimes vary.
+        this.quality=max(.62,this.quality*.948)
+        this.slow=0
+      }else if(this.fast>=90){
+        this.quality=min(1,this.quality+.04)
+        this.fast=0
+      }
+    }
+    this.onframe()
+  }
+  draw(pose,width,diameter){
+    if(this.busy)return false
+    this.busy=true
+    if(this.worker)this.worker.postMessage({pose,width,diameter,quality:this.quality})
+    else this.paint(pose,width,diameter)
+    return true
+  }
+}
+
+class Bloom{
+  pose=rest()
+  flight=new Flight()
+  tick=0
+  frozen=false
+  live=false
+  clock=0
+  last=0
+  queued=false
+  wait=0
+  target={tx:0,ty:0,heat:0}
+  constructor(root,reduced,signal){
+    this.root=root
+    this.canvas=root.querySelector('#field')
+    this.layer=root.querySelector('#light')
+    this.surface=root.querySelector('#surface')
+    this.signal=signal
+    this.frozen=reduced
+    this.animate=this.animate.bind(this)
+    this.updateSize()
+    this.projector=new Projector(this,()=>{
+      this.live=true
+      this.last=0
+      if(this.queued)this.flight.start(this.frozen)
+      this.queued=false
+      this.wake()
+    },()=>{
+      this.layer.classList.add('live')
+      // At most one frame in flight. If a tick arrived while the worker
+      // was drawing, submit its latest pose now, with no second RAF wait.
+      if(this.redraw){
+        this.redraw=false
+        if(!document.hidden&&this.live)this.draw()
+      }
+    })
+    document.addEventListener('visibilitychange',()=>{
+      this.last=0
+      if(!document.hidden)this.wake()
+    })
+    window.addEventListener('pageshow',()=>{this.last=0;this.wake()})
+    this.observer=new ResizeObserver(()=>{this.updateSize();this.wake()})
+    this.observer.observe(this.layer)
+    window.addEventListener('resize',()=>{this.updateSize();this.wake()})
+    this.layer.addEventListener('transitionend',()=>{this.updateSize();this.wake()})
+    this.surface.addEventListener('pointermove',e=>this.touch(e))
+    for(const type of ['pointerleave','pointercancel','blur'])this.surface.addEventListener(type,()=>this.release())
+    this.surface.addEventListener('click',()=>this.play())
+  }
+  unavailable(){
+    this.layer.classList.remove('live')
+    this.root.querySelector('#message').textContent='Анимация недоступна. Задания работают.'
+    this.surface.disabled=true
+    this.projector?.worker?.terminate()
+    this.live=false
+  }
+  updateSize(){
+    // Very short phone windows give the keyboard and form the full stage.
+    this.obscured=getComputedStyle(this.layer).visibility==='hidden'
+    if(this.obscured)this.last=0
+    const measured=this.layer.getBoundingClientRect()
+    const side=max(40,measured.width)
+    this.diameter=side/border
+    this.width=surfacePixels(side,window.devicePixelRatio)
+  }
+  touch(e){
+    if(this.frozen||e.pointerType==='touch')return
+    const b=this.layer.getBoundingClientRect()
+    const x=(e.clientX-b.left-b.width*.5)/this.diameter
+    const y=(e.clientY-b.top-b.height*.5)/this.diameter
+    this.pose.mx=x
+    this.pose.my=y
+    this.target={tx:clamp(x+.5)-.5,ty:clamp(y+.5)-.5,heat:.62}
+  }
+  release(){this.target={tx:0,ty:0,heat:0}}
+  play(){
+    if(this.surface.disabled)return
+    if(!this.live){this.queued=true;return}
+    if(this.flight.active){
+      if(this.frozen)this.flight.reset()
+      else this.flight.back()
+      this.signal('settle')
+    }else{
+      this.flight.start(this.frozen)
+      this.signal('flight')
+    }
+    this.last=performance.now()
+    this.wake()
+  }
+  pause(frozen){
+    this.frozen=frozen
+    this.last=0
+    this.release()
+    if(frozen){
+      this.flight.reset()
+      this.pose=rest()
+    }
+    this.wake()
+  }
+  wake(){
+    if(this.tick||!this.live||this.obscured||document.hidden)return
+    this.tick=requestAnimationFrame(this.animate)
+  }
+  animate(){
+    this.tick=0
+    clearTimeout(this.wait)
+    if(!this.live||this.obscured||document.hidden)return
+    const now=performance.now()
+    const dt=this.last?min(6,(now-this.last)/1000):0
+    this.last=now
+    this.advance(dt)
+    if(!this.frozen)this.wake()
+    else if(this.flight.active)this.wait=setTimeout(()=>this.wake(),max(16,(2.61-this.flight.seconds)*1000))
+  }
+  advance(dt){
+    const s=this.pose
+    if(!this.frozen)this.clock+=dt
+    s.time=this.clock
+    s.still=this.frozen
+    s.flight=this.flight.step(dt)
+    const response=1-Math.exp(-9*dt)
+    for(const prop of ['tx','ty','heat'])s[prop]+=(this.target[prop]-s[prop])*response
+    this.draw()
+  }
+  draw(){
+    if(!this.projector.draw(this.pose,this.width,this.diameter))this.redraw=true
+  }
+}
+
+return {Bloom,Flight};})();
+
+
 const data=[
 {t:"Точка старта",time:"00–02 мин",title:"С чего начинаем?",lead:"Курс уже пройден. Сейчас определим, как тебе перейти к практике.",html:'<div class="deck-grid"><div class="tile"><h3>Твой опыт</h3><p>Что уже пробовал и что осталось непонятно?</p></div><div class="tile"><h3>Время</h3><p>Сколько реально готов выделять каждый день?</p></div><div class="tile"><h3>Аудитория</h3><p>Кого ты понимаешь лучше: будущих предпринимателей или действующий бизнес?</p></div><div class="tile"><h3>Первый тест</h3><p>Начнём с одной темы и одной площадки, без лишних расходов.</p></div></div>',notes:"Привет! Теорию повторять не будем. Скажи, что уже понятно из курса, сколько времени можешь выделять и с какой аудиторией тебе комфортно работать. Выбери одно направление вместе с учеником."},
 {t:"Партнёрки",time:"02–08 мин",title:"Где брать офферы.",lead:"Откроем каталоги и сравним предложения для бизнеса.",html:'<div class="partner-list"><a class="partner" href="https://rko-partner.com/" target="_blank" rel="noopener noreferrer"><span class="monogram">РКО</span><div><h3>РКО-Партнер</h3><p>Офферы регистрации бизнеса и расчётных счетов</p></div><span class="visit" aria-hidden="true">↗</span></a><a class="partner" href="https://leads.su/offer-catalog/rko" target="_blank" rel="noopener noreferrer"><span class="monogram">L.</span><div><h3>LEADS</h3><p>Каталог финансовых предложений · раздел РКО</p></div><span class="visit" aria-hidden="true">↗</span></a><a class="partner" href="https://saleads.pro/" target="_blank" rel="noopener noreferrer"><span class="monogram">S.</span><div><h3>Saleads</h3><p>Финансовые офферы и условия подключения</p></div><span class="visit" aria-hidden="true">↗</span></a></div><p class="inline-note">Сравниваем целевое действие, выплату, холд, требования к клиенту и партнёру, разрешённый трафик. Ставки смотрим в актуальных карточках.</p>',notes:"Открой две-три партнёрки по очереди. Покажи, где находится каталог РКО, карточка оффера, оплата, холд и разрешённые источники. Не показывай личные данные в кабинете. Уточните у менеджера возраст и доступную форму сотрудничества; ИП оформляется только если действительно нужен, после проверки обязательств. Если даёшь свою реферальную ссылку, прямо скажи о вознаграждении и что это не условие обучения."},
