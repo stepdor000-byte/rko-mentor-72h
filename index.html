@@ -209,10 +209,14 @@ function project(field,s,target){
   const {scale,width,points,radius,gain}=target
   const {time:t,still,tx,ty,heat,mx,my,flight:f}=s
   const mid=width*.5
-  const breath=still?0:.009*sin(1.03*t)
-  const sway=still?0:.063*sin(.45*t)+.093*tx
-  const bend=still?0:.056*cos(.69*t)-.08*ty
-  const turn=still?0:.023*sin(.46*t)+.019*tx
+  // Both shapes use the bill's animated movement; the logo keeps its upright base pose.
+  const rollMotion=still?0:.065*sin(t*.95)+tx*.08
+  const bankMotion=still?0:.12*sin(t*1.31)+.115*tx
+  const pitchMotion=still?0:.11*ty
+  const breath=0
+  const sway=bankMotion
+  const bend=pitchMotion
+  const turn=rollMotion
   const cy=cos(sway),sy=sin(sway),cx=cos(bend),sx=sin(bend),cz=cos(turn),sz=sin(turn)
   const ax=cy*cz, ay=(sx*sy*cz-cx*sz), az=(cx*sy*cz+sx*sz)
   const bx=cy*sz, by=(sx*sy*sz+cx*cz), bz=(cx*sy*sz-sx*cz)
@@ -220,12 +224,10 @@ function project(field,s,target){
   const glintA=still?0:.28*sin(1.88*t),glintB=still?0:.28*cos(1.88*t)
   const flap=0
   const tip=still?0:.28*cos(4.05*t-.9)
-  // Smooth vertical hover of the logo; the morph interpolates toward the bill's own lift.
-  const logoLift=still?0:.042*sin(t*1.3)
   const lift=still?0:.018*cos(t*2.43)
-  const roll=still?-.23:-.23+.065*sin(t*.95)+tx*.08
-  const bank=still?-.30:-.30+.12*sin(t*1.31)+.115*tx
-  const pitch=.53+.11*ty
+  const roll=-.23+rollMotion
+  const bank=-.30+bankMotion
+  const pitch=.53+pitchMotion
   const cr=cos(roll),sr=sin(roll),cb=cos(bank),sb=sin(bank),cp=cos(pitch),sp=sin(pitch)
   const cf=cos(flap),sf=sin(flap)
   const touching=!still && heat>.0001
@@ -234,7 +236,7 @@ function project(field,s,target){
     const q=m[i]+drift*tr+tilt*fl
     const v=m[i+1]+tilt*tr-drift*fl
     let x=(ax*q+ay*v+az*z)*(1+breath)
-    let y=(bx*q+by*v+bz*z)*(1+breath)+logoLift
+    let y=(bx*q+by*v+bz*z)*(1+breath)+lift
     let red=m[i+8],green=m[i+9],blue=m[i+10]
     let energy=m[i+11],size=m[i+12]
     if(f>0){
